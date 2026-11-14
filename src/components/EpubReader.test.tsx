@@ -409,3 +409,165 @@ describe("EpubReader", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:shared");
   });
 });
+
+describe("EpubReader scroll performance", () => {
+  const plain = { bold: false, italic: false, strike: false, code: false };
+  let frames: FrameRequestCallback[] = [];
+  let rafSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    frames = [];
+    rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+  });
+
+  afterEach(() => {
+    rafSpy.mockRestore();
+  });
+
+  function flushFrames(): void {
+    frames.splice(0).forEach((callback) => callback(0));
+  }
+
+  function threeChapterBook(): EpubDocument {
+    return {
+      title: "Long Book",
+      assets: [],
+      notes: [],
+      chapters: ["one", "two", "three"].map((id) => ({
+        id,
+        title: id,
+        level: 1,
+        blocks: [{ kind: "paragraph" as const, content: [{ kind: "text" as const, text: `${id} body`, ...plain }] }],
+      })),
+    };
+  }
+
+  /** Stacks 1000px chapters so that chapter `active` covers the 18% reference line. */
+  function layoutWithActiveChapter(view: { container: HTMLElement }, active: number): void {
+    const scrollRoot = view.container.querySelector<HTMLElement>(".reading-scroll")!;
+    vi.spyOn(scrollRoot, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 1000, height: 1000 } as DOMRect);
+    view.container.querySelectorAll<HTMLElement>(".epub-chapter").forEach((section, index) => {
+      const top = (index - active) * 1000;
+      vi.spyOn(section, "getBoundingClientRect").mockReturnValue({ top, bottom: top + 1000, height: 1000 } as DOMRect);
+    });
+  }
+
+  it("does not re-report the active chapter while scrolling inside the same chapter", () => {
+    const document = threeChapterBook();
+    const onActiveChange = vi.fn();
+    const onTocChange = vi.fn();
+    const view = render(<div className="reading-scroll"><EpubReader relativePath="book.epub" document={document} locator={null} motionLevel="subtle" onTocChange={onTocChange} onActiveChange={onActiveChange} /></div>);
+    const scrollRoot = view.container.querySelector<HTMLElement>(".reading-scroll")!;
+    layoutWithActiveChapter(view, 0);
+
+    flushFrames();
+    for (let step = 0; step < 4; step += 1) {
+      fireEvent.scroll(scrollRoot);
+      flushFrames();
+    }
+
+    // Only the initial TOC report ("first chapter is active"); the first
+    // chapter staying active across five frames is not a change.
+    expect(onActiveChange).toHaveBeenCalledTimes(1);
+    expect(onActiveChange).toHaveBeenCalledWith(epubChapterTocId("one"));
+  });
+
+  it("reports the new chapter id exactly once per real chapter change", () => {
+    const document = threeChapterBook();
+    const onActiveChange = vi.fn();
+    const view = render(<div className="reading-scroll"><EpubReader relativePath="book.epub" document={document} locator={null} motionLevel="subtle" onTocChange={() => undefined} onActiveChange={onActiveChange} /></div>);
+    const scrollRoot = view.container.querySelector<HTMLElement>(".reading-scroll")!;
+    layoutWithActiveChapter(view, 0);
+    flushFrames();
+
+    layoutWithActiveChapter(view, 1);
+    fireEvent.scroll(scrollRoot);
+    flushFrames();
+    fireEvent.scroll(scrollRoot);
+    flushFrames();
+    expect(onActiveChange.mock.calls.map((call) => call[0])).toEqual([epubChapterTocId("one"), epubChapterTocId("two")]);
+
+    // Scrolling back is a real change again and must not be swallowed.
+    layoutWithActiveChapter(view, 0);
+    fireEvent.scroll(scrollRoot);
+    flushFrames();
+    expect(onActiveChange.mock.calls.map((call) => call[0])).toEqual([
+      epubChapterTocId("one"),
+      epubChapterTocId("two"),
+      epubChapterTocId("one"),
+    ]);
+  });
+
+  it("re-baselines the dedupe after the document changes", () => {
+    const first = threeChapterBook();
+    const second: EpubDocument = { ...threeChapterBook(), title: "Other Book" };
+    const onActiveChange = vi.fn();
+    const onTocChange = vi.fn();
+    const props = { relativePath: "book.epub", locator: null, motionLevel: "subtle" as const, onTocChange, onActiveChange };
+    const view = render(<div className="reading-scroll"><EpubReader {...props} document={first} /></div>);
+    layoutWithActiveChapter(view, 1);
+    flushFrames();
+    expect(onActiveChange).toHaveBeenLastCalledWith(epubChapterTocId("two"));
+
+    // New document: the TOC effect re-reports the first entry...
+    view.rerender(<div className="reading-scroll"><EpubReader {...props} document={second} /></div>);
+    expect(onActiveChange).toHaveBeenLastCalledWith(epubChapterTocId("one"));
+    // ...so a following measurement of chapter two is a real change again.
+    layoutWithActiveChapter(view, 1);
+    flushFrames();
+    expect(onActiveChange).toHaveBeenLastCalledWith(epubChapterTocId("two"));
+  });
+
+  /** A text item whose `text` getter counts how often a render reads it. */
+  function countingBook(): { document: EpubDocument; reads: () => number } {
+    let reads = 0;
+    const item = {
+      kind: "text" as const,
+      get text() {
+        reads += 1;
+        return "counted paragraph";
+      },
+      ...plain,
+    };
+    return {
+      reads: () => reads,
+      document: {
+        title: "Counting Book",
+        assets: [],
+        notes: [],
+        chapters: [{ id: "one", title: "第一章", level: 1, blocks: [{ kind: "paragraph", content: [item] }] }],
+      },
+    };
+  }
+
+  it("does not re-render chapter content when the parent re-renders with identical props", () => {
+    const { document, reads } = countingBook();
+    const props = { relativePath: "book.epub", document, locator: null, motionLevel: "subtle" as const, onTocChange: vi.fn(), onActiveChange: vi.fn() };
+    const view = render(<EpubReader {...props} />);
+    const baseline = reads();
+    expect(baseline).toBeGreaterThan(0);
+    const paragraph = view.container.querySelector("p");
+
+    view.rerender(<EpubReader {...props} />);
+    view.rerender(<EpubReader {...props} />);
+
+    expect(reads()).toBe(baseline);
+    expect(view.container.querySelector("p")).toBe(paragraph);
+  });
+
+  it("does not re-render chapter content when only callback props change identity", () => {
+    const { document, reads } = countingBook();
+    const base = { relativePath: "book.epub", document, locator: null, motionLevel: "subtle" as const, onTocChange: vi.fn(), onActiveChange: vi.fn() };
+    const view = render(<EpubReader {...base} />);
+    const baseline = reads();
+
+    // A fresh broken-annotation callback re-renders the reader itself (its
+    // effects depend on it) but the memoized chapters must be left alone.
+    view.rerender(<EpubReader {...base} onBrokenAnnotationsChange={() => undefined} />);
+
+    expect(reads()).toBe(baseline);
+  });
+});

@@ -1037,7 +1037,12 @@ function App() {
     if (currentPath) setTocState({ path: currentPath, items });
   }, [currentPath]);
   const handleActiveHeadingChange = useCallback((id: string | null) => {
-    if (currentPath) setActiveHeadingState({ path: currentPath, id });
+    if (!currentPath) return;
+    // 与 Markdown 路径一致:同一 path/id 返回原对象让 React 跳过重渲染,
+    // 否则 EPUB 每个滚动帧都会重渲染整个 App。
+    setActiveHeadingState((current) =>
+      current?.path === currentPath && current.id === id ? current : { path: currentPath, id },
+    );
   }, [currentPath]);
 
   // 方案三 T1:批注密度归属(纯数据,零 DOM 测量),批注增删实时重算。

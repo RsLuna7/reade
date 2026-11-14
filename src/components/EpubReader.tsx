@@ -1,4 +1,4 @@
-import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { ImageOff, ShieldAlert } from "lucide-react";
 import { openExternalLink, readEpubAsset, type Annotation, type EpubBlock, type EpubDocument, type EpubInline, type EpubTableSlot, type SearchLocator } from "../lib/backend";
 import {
@@ -409,7 +409,41 @@ function BlockView({
   }
 }
 
-export function EpubReader({
+/**
+ * One chapter section. Memoized on (chapter, relativePath, document) — all
+ * identity-stable for a loaded book — so reader-level re-renders (callback
+ * identity, annotations, locator) never reconcile the whole book again.
+ * Context consumers below (motion level, id scope) still update through the
+ * memo boundary.
+ */
+const EpubChapter = memo(function EpubChapter({
+  chapter,
+  relativePath,
+  document,
+}: {
+  chapter: EpubDocument["chapters"][number];
+  relativePath: string;
+  document: EpubDocument;
+}) {
+  return <section className="epub-chapter" id={domId("epub-chapter", chapter.id)} data-chapter-id={chapter.id}>
+      <div className="epub-chapter-heading">
+        <span className="reade-motion-locator-highlight" aria-hidden="true" />
+        <p className="epub-chapter-label">Chapter</p>
+        <h2 className="epub-chapter-title">{chapter.title}</h2>
+      </div>
+      {chapter.blocks.map((block, index) => (
+        <BlockView
+          block={block}
+          relativePath={relativePath}
+          document={document}
+          blockIndex={index}
+          key={index}
+        />
+      ))}
+    </section>;
+});
+
+export const EpubReader = memo(function EpubReader({
   relativePath,
   document,
   locator,
@@ -426,7 +460,17 @@ export function EpubReader({
   const scope = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const toc = useMemo<TocItem[]>(() => buildEpubToc(document), [document]);
 
-  useEffect(() => { onTocChange(toc); onActiveChange(toc[0]?.id ?? null); }, [onActiveChange, onTocChange, toc]);
+  // Last id reported through onActiveChange. Scroll frames only report real
+  // changes: an unconditional report hands the parent a fresh state object on
+  // every frame and re-renders the whole app while scrolling a long book.
+  const lastReportedActiveRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const first = toc[0]?.id ?? null;
+    lastReportedActiveRef.current = first;
+    onTocChange(toc);
+    onActiveChange(first);
+  }, [onActiveChange, onTocChange, toc]);
   useEffect(() => {
     if (locator?.kind !== "epubChapter") return;
     let highlighted: HTMLElement | null = null;
@@ -481,7 +525,10 @@ export function EpubReader({
           : Math.min(Math.abs(rect.top - referenceLine), Math.abs(rect.bottom - referenceLine));
         if (!active || distance < active.distance) active = { id: section.id, distance };
       }
-      if (active?.id) onActiveChange(active.id);
+      if (active?.id && active.id !== lastReportedActiveRef.current) {
+        lastReportedActiveRef.current = active.id;
+        onActiveChange(active.id);
+      }
     };
     const scheduleUpdate = () => {
       if (frame === null) frame = requestAnimationFrame(updateActiveChapter);
@@ -604,22 +651,7 @@ export function EpubReader({
   }, [annotations, document, fuzzyAnchoring, onApproximateAnnotationsChange, onBrokenAnnotationsChange]);
 
   return <EpubMotionContext.Provider value={motionLevel}><EpubScopeContext.Provider value={scope}><div className="epub-reader" ref={rootRef}>
-    {document.chapters.map((chapter) => <section className="epub-chapter" id={domId("epub-chapter", chapter.id)} data-chapter-id={chapter.id} key={chapter.id}>
-      <div className="epub-chapter-heading">
-        <span className="reade-motion-locator-highlight" aria-hidden="true" />
-        <p className="epub-chapter-label">Chapter</p>
-        <h2 className="epub-chapter-title">{chapter.title}</h2>
-      </div>
-      {chapter.blocks.map((block, index) => (
-        <BlockView
-          block={block}
-          relativePath={relativePath}
-          document={document}
-          blockIndex={index}
-          key={index}
-        />
-      ))}
-    </section>)}
+    {document.chapters.map((chapter) => <EpubChapter chapter={chapter} relativePath={relativePath} document={document} key={chapter.id} />)}
     {document.notes.length > 0 && <section className="epub-notes"><h2>注释</h2>{document.notes.map((note) => <aside id={scopedDomId("epub-note", note.id, scope)} key={note.id}><strong>{note.id}</strong>{note.blocks.map((block, index) => <BlockView block={block} relativePath={relativePath} document={document} key={index} />)}</aside>)}</section>}
   </div></EpubScopeContext.Provider></EpubMotionContext.Provider>;
-}
+});
