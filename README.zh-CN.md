@@ -75,13 +75,13 @@
 
 ## 下载
 
-当前版本是 **Reade 0.3.1**，面向 **Windows 10/11 x64**。
+当前版本是 **Reade 0.3.2**，面向 **Windows 10/11 x64**。
 
-1. 从 **[Releases](https://github.com/RsLuna7/reade/releases/latest)** 下载 `Reade_0.3.1_x64-setup.exe`。
+1. 从 **[Releases](https://github.com/RsLuna7/reade/releases/latest)** 下载 `Reade_0.3.2_x64-setup.exe`。
 2. 运行前核对 SHA-256：
 
    ```
-   39EE33B613EB18B2676997106C28E70388C96EA635CF961A9E6948549EABC1CF
+   9439A817073B77B213F19115899BEEDD2A3307F0F2E3D681C9324D88C758C52C
    ```
 
 3. 需要 Microsoft Edge **WebView2**。大多数 Windows 10/11 已自带。
